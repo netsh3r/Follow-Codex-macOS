@@ -4,6 +4,7 @@ const os=require('node:os')
 const fs=require('node:fs/promises')
 const {follow}=require('./log')
 const {reverse,steps}=require('./patch')
+const {registerHistory}=require('./history-view')
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const {window,workspace,Uri}=v
 const normal=s=>s.replace(/\r\n/g,'\n')
@@ -36,6 +37,14 @@ function activate(ctx){
   options.command='followCodex.settings'
   options.text='$(settings-gear)';options.tooltip='Настройки показа Codex';options.show()
   ctx.subscriptions.push(options)
+  const timeline=window.createStatusBarItem('followCodex.history',v.StatusBarAlignment.Left,86)
+  timeline.name='История Codex'
+  timeline.command='followCodex.history'
+  timeline.text='$(history)'
+  timeline.tooltip='История правок Codex'
+  timeline.accessibilityInformation={label:'Открыть историю правок Codex'}
+  timeline.show()
+  ctx.subscriptions.push(timeline)
   const makeTint=()=>window.createTextEditorDecorationType({
     isWholeLine:true,
     borderWidth:'0 0 0 2px',borderStyle:'solid',
@@ -151,6 +160,8 @@ function activate(ctx){
   let paused=!ctx.globalState.get('enabled',true), disposed=false, seq=0, queue=Promise.resolve()
   let playing='', watcher
   function report(e){if(!disposed) output.error(String(e?.message||e))}
+  const codexHome=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')
+  const archive=registerHistory(ctx,codexHome,report)
   function refresh(){
     if(history.size || (active && !active.cleared))clear.show();else clear.hide()
     status.text=paused||reviewing?'$(play) Codex · продолжить':playing?'$(debug-pause) Codex · '+playing:'$(eye) Следить за Codex'
@@ -174,33 +185,69 @@ function activate(ctx){
     }
   },output)
 
+  async function openReplay(uri,before,after,valid,ready){
+    const file = await workspace.openTextDocument(uri)
+    for(let attempt=0;attempt<40 && valid() && !file.isDirty && normal(file.getText())!==after;attempt++){
+      await sleep(75)
+    }
+    const matchesSave = normal(file.getText()) === after
+    if(!valid() || file.isDirty || !matchesSave){
+      output.info('Skipped replay: editor changed or task ended')
+      return undefined
+    }
+
+    const virtual = uri.with({scheme:'codex-replay',query:'take='+ ++seq})
+    const key = virtual.toString()
+    snapshots.set(key,before)
+    let opened = false
+    try{
+      const doc = await workspace.openTextDocument(virtual)
+      if(!await ready()){
+        return undefined
+      }
+      const editor = await window.showTextDocument(doc,{preview:true,preserveFocus:true,viewColumn:guide.column})
+      opened = true
+      return {file,virtual,doc,editor}
+    }finally{
+      if(!opened){
+        snapshots.delete(key)
+      }
+    }
+  }
+
   async function animate(uri,before,after,edits,session,turn,notes){
     const valid=()=>!disposed && turns.get(session)===turn
     async function ready(){
       while((paused || reviewing) && valid()) await sleep(60)
       return valid()
     }
-    if(!await ready()) return
-    const file=await workspace.openTextDocument(uri)
-    for(let n=0;n<40 && valid() && !file.isDirty && normal(file.getText())!==after;n++){
-      await sleep(75)
-    }
-    if(!valid() || file.isDirty || normal(file.getText())!==after){
-      output.info('Skipped replay: editor changed or task ended')
+    if(!await ready()){
       return
     }
-    const virtual=uri.with({scheme:'codex-replay',query:'take='+ ++seq})
-    const key=virtual.toString()
-    snapshots.set(key,before)
-    const doc=await workspace.openTextDocument(virtual)
-    let editor=await window.showTextDocument(doc,{preview:true,preserveFocus:true,viewColumn:guide.column})
+
+    const playback = guide.start(session,uri,after,notes,edits)
+    let replay
+    try{
+      replay = await openReplay(uri,before,after,valid,ready)
+    }finally{
+      if(!replay && !disposed){
+        guide.finish()
+      }
+    }
+    if(!replay){
+      return
+    }
+
+    const {file,virtual,doc} = replay
+    const key = virtual.toString()
+    let {editor} = replay
     const previous=history.get(uri.toString())
     let ranges=previous?.text===before && previous.session===session?previous.ranges:[]
     active={editor,session,ranges,restore:async()=>{
       editor=await window.showTextDocument(doc,{preview:true,preserveFocus:true,viewColumn:guide.column})
       if(active?.session===session) active.editor=editor
     }}
-    const explain=guide.start(session,uri,after,notes,editor,edits)
+    playback.attach(editor)
     playing=path.basename(uri.fsPath)
     refresh()
     output.info('Replay started, blocks='+edits.length)
@@ -232,7 +279,7 @@ function activate(ctx){
       await sleep(250)
       for(const {start,end,insert} of edits){
         if(!await ready()) return
-        explain(start)
+        playback.advance(start)
         const a=doc.positionAt(start),b=doc.positionAt(end)
         editor.selection=new v.Selection(a,b)
         reveal(start)
@@ -251,7 +298,7 @@ function activate(ctx){
         // The caret and the new glyph belong to the same read-only frame.
         async function render(){
           const at=start+typed.length
-          explain(at)
+          playback.advance(at)
           const gap=right && !typed.endsWith('\n')?'\n':''
           await frame(left+typed+'▏'+gap+right)
           if(!valid()) return
@@ -312,19 +359,30 @@ function activate(ctx){
       if(!disposed)guide.finish(finalEditor)
     }
   }
-  async function receive(file,patch,session,turn){
-    const uri=Uri.file(file),folder=workspace.getWorkspaceFolder(uri)
-    if(!folder || folder.uri.scheme!=='file' || patch.type==='Delete') return
-    if(/(^|[\\/])(\.git|\.env[^\\/]*|node_modules|\.codex)([\\/]|$)/i.test(path.relative(folder.uri.fsPath,file))) return
+  async function receive(file,patch,session,turn,change){
+    const uri = Uri.file(file)
+    const folder = workspace.getWorkspaceFolder(uri)
+    if(!folder || folder.uri.scheme !== 'file' || patch.type === 'Delete'){
+      return
+    }
+    const relativePath = path.relative(folder.uri.fsPath,file)
+    const excluded = /(^|[\\/])(\.git|\.env[^\\/]*|node_modules|\.codex)([\\/]|$)/i.test(relativePath)
+    if(excluded){
+      return
+    }
     if(!turns.has(session)) turns.set(session,turn)
     output.info('Patch detected')
     const base=await fs.realpath(folder.uri.fsPath)
-    for(let i=0;i<60 && !disposed;i++){
-      await sleep(200)
+    const oldestWrite = Number.isFinite(change?.at) ? change.at - 2000 : Date.now() - 60000
+    for(let attempt=0;attempt<60;attempt++){
+      if(attempt > 0)await sleep(200)
+      if(disposed || turns.get(session)!==turn){
+        return
+      }
       try{
         const stat=await fs.stat(file)
         if(!stat.isFile() || stat.size>1048576) return
-        if(Date.now()-stat.mtimeMs>60000) continue
+        if(stat.mtimeMs < oldestWrite)continue
         const relative=path.relative(base,await fs.realpath(file))
         if(relative.startsWith('..') || path.isAbsolute(relative)) return
         const text=normal(await fs.readFile(file,'utf8'))
@@ -333,6 +391,7 @@ function activate(ctx){
         if(!result) continue
         const edits=steps(result.before,text,patch)
         if(!edits.length) continue
+        if(change)archive.save([change]).catch(report)
         queue=queue.then(()=>animate(uri,result.before,text,edits,session,turn,patch.notes)).catch(report)
         return
       }catch(e){if(e.code!=='ENOENT') throw e}
@@ -352,11 +411,11 @@ function activate(ctx){
     }))
   refresh()
   status.show()
-  const home=process.env.CODEX_HOME || path.join(os.homedir(),'.codex')
   let retry
   function monitor(){
     if(disposed)return
-    try{watcher=follow(path.join(home,'sessions'),(...args)=>receive(...args).catch(report),report,startTurn)}
+    try{watcher=follow(path.join(codexHome,'sessions'),(...args)=>receive(...args).catch(report),report,startTurn,
+      changes=>archive.save(changes).catch(report))}
     catch(err){
       if(err.code!=='ENOENT'){report(err);return}
       retry=setTimeout(monitor,3000)

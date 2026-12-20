@@ -47,8 +47,8 @@ function rowsFor(item){
   const rows=[]
   for(const [start,end] of item.spans??[[item.line,item.end]]){
     for(let line=start;line<=end && line<lines.length;line++){
-      const code=lines[line].trim()
-      if(!code || line===rows.at(-1)?.line) continue
+      const code=lines[line]
+      if(!code.trim() || line===rows.at(-1)?.line) continue
       rows.push({line,code})
     }
   }

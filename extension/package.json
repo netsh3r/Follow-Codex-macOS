@@ -3,7 +3,8 @@
   "publisher": "local-dmitr",
   "displayName": "Следить за Codex",
   "description": "Показывает локальные правки Codex в редакторе на Mac",
-  "version": "7.3.4",
+  "version": "7.4.0",
+  "license": "MIT",
   "engines": {
     "vscode": "^1.100.0"
   },
@@ -48,6 +49,10 @@
       {
         "command": "followCodex.live",
         "title": "Codex: К печати"
+      },
+      {
+        "command": "followCodex.history",
+        "title": "Codex: История изменений"
       }
     ],
     "configuration": {
@@ -79,7 +84,7 @@
         "followCodex.floatingDialog": {
           "type": "boolean",
           "default": true,
-          "description": "Плавающее окно пояснений в доверенных локальных папках macOS."
+          "description": "Автоматически открывать плавающее окно после сохранённой правки Codex в доверенной локальной папке macOS."
         },
         "followCodex.stripeColor": {
           "type": "string",
@@ -91,6 +96,22 @@
           "type": "boolean",
           "default": true,
           "description": "Во время печати показывать пояснение текущей строки под описанием блока."
+        },
+        "followCodex.showCodeLine": {
+          "type": "boolean",
+          "default": true,
+          "description": "Показывать строку исходного кода прямо в подсказке Codex."
+        },
+        "followCodex.technicalExplanations": {
+          "type": "boolean",
+          "default": false,
+          "description": "Показывать технический разбор и открывать ссылки на документацию для текущей правки."
+        },
+        "followCodex.localHistory": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Сохранять локально историю правок Codex в этом проекте."
         }
       }
     },

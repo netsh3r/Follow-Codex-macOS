@@ -1,7 +1,6 @@
 const fs=require('node:fs')
 const path=require('node:path')
-const {parse}=require('./patch')
-const {parseNotes}=require('./notes')
+const {sessionHeader,patchReader}=require('./session-patches')
 
 async function read(handle,start,length){
   const buf=Buffer.alloc(length)
@@ -9,7 +8,7 @@ async function read(handle,start,length){
   return buf.subarray(0,bytesRead)
 }
 
-function follow(root,emit,fail,onTurn){
+function follow(root,emit,fail,onTurn,onAccepted){
   const since=Date.now(), logs=new Map(), pending=new Set()
   let stopped=false, busy=false
   async function tail(name){
@@ -21,9 +20,17 @@ function follow(root,emit,fail,onTurn){
         const header=await read(handle,0,Math.min(size,1048576))
         const end=header.indexOf(10)
         if(end<0) return
-        const meta=JSON.parse(header.toString('utf8',0,end))
-        if(meta.type!=='session_meta' || !path.isAbsolute(meta.payload.cwd)) return
-        log={cwd:meta.payload.cwd,pos:Math.max(end+1,size-4194304)}
+        const meta=sessionHeader(header.toString('utf8',0,end),name)
+        if(!meta)return
+        log={pos:Math.max(end+1,size-4194304),read:patchReader(meta,{
+          since,
+          onTurn:id=>{if(!stopped)onTurn?.(name,id)},
+          onCall:changes=>{
+            if(stopped)return
+            for(const change of changes)emit(change.file,change.patch,name,change.turn,change)
+          },
+          onAccepted:changes=>{if(!stopped)onAccepted?.(changes)}
+        })}
         logs.set(name,log)
       }
       if(size<=log.pos) return
@@ -35,26 +42,7 @@ function follow(root,emit,fail,onTurn){
       }
       log.pos+=end+1
       if(buf.length===4194304) pending.add(name)
-      for(const line of buf.toString('utf8',0,end).split('\n')){
-        if(!line.includes('task_started') && (!line.includes('apply_patch') || !line.includes('Begin Patch'))) continue
-        let record
-        try{record=JSON.parse(line)}catch{continue}
-        const p=record.payload
-        if(record.type==='event_msg' && p?.type==='task_started'){
-          const id=p.turn_id||record.timestamp
-          if(log.turn!==id && Date.parse(record.timestamp)>=since && !stopped) onTurn?.(name,id)
-          log.turn=id
-          continue
-        }
-        if(record.type!=='response_item' || p?.type!=='custom_tool_call' ||
-           !['exec','apply_patch'].includes(p.name) || !(Date.parse(record.timestamp)>=since)) continue
-        const notes=parseNotes(p.input)
-        for(const patch of parse(p.input,p.name==='apply_patch')){
-          const target=path.resolve(log.cwd,patch.name)
-          patch.notes=notes.filter(n=>path.resolve(log.cwd,n.file)===target || n.file===path.basename(target))
-          if(!stopped) emit(path.resolve(log.cwd,patch.name),patch,name,log.turn)
-        }
-      }
+      for(const line of buf.toString('utf8',0,end).split('\n'))log.read(line)
     }finally{await handle.close()}
   }
   const watcher=fs.watch(root,{recursive:true},(_,file)=>{

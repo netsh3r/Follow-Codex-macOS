@@ -5,7 +5,8 @@ function parseNotes(input){
   for(const match of input.matchAll(/^\/\/ @codex-note (\[.+\])\s*$/gm)){
     let fields
     try{fields=JSON.parse(match[1])}catch{continue}
-    if(fields.length!==4 || !fields.every(s=>typeof s==='string' && s.trim() && s.length<=1500)) continue
+    if(!Array.isArray(fields) || fields.length!==4 ||
+      !fields.every(s=>typeof s==='string' && s.trim() && s.length<=1500)) continue
     const [file,name,what,why]=fields
     if(name.length>200 || name.includes('\n')) continue
     result.push({file,name,what,why})
@@ -13,12 +14,23 @@ function parseNotes(input){
   for(const match of input.matchAll(/^\/\/ @codex-detail (\[.+\])\s*$/gm)){
     let fields
     try{fields=JSON.parse(match[1])}catch{continue}
+    if(!Array.isArray(fields) || fields.length!==4) continue
     const [file,name,title,details]=fields
     const note=result.find(n=>n.file===file && n.name===name)
     if(!note || typeof title!=='string' || title.length>80 || !Array.isArray(details)) continue
     if(!details.every(row=>Array.isArray(row) && row.length>=2 && row.length<=4 &&
       row.every(s=>typeof s==='string' && s.length<1500))) continue
     Object.assign(note,{title,details})
+  }
+  for(const match of input.matchAll(/^\/\/ @codex-technical (\[.+\])\s*$/gm)){
+    let fields
+    try{fields=JSON.parse(match[1])}catch{continue}
+    if(!Array.isArray(fields) || fields.length!==4) continue
+    const [file,name,detail,docs]=fields
+    const note=result.find(n=>n.file===file && n.name===name)
+    if(!note || typeof detail!=='string' || !detail.trim() || detail.length>1200 ||
+      !Array.isArray(docs) || docs.length>4 || docs.some(url=>typeof url!=='string' || url.length>400)) continue
+    note.technical={detail:detail.trim(),docs}
   }
   return result
 }

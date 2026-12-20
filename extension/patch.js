@@ -1,7 +1,17 @@
+function patchInputs(input,direct){
+  if(typeof input!=='string' || (!direct && !input.includes('tools.apply_patch('))) return []
+  if(direct) return [input]
+  const inputs=new Set([input])
+  for(const [,literal] of input.matchAll(/\btools\.apply_patch\(\s*("(?:[^"\\]|\\[^\r\n])*")\s*\)/g)){
+    try{inputs.add(JSON.parse(literal))}catch{}
+  }
+  return inputs
+}
+
 function parse(input,direct=false) {
-  if (!direct && !input.includes('tools.apply_patch(')) return []
   const patches=[]
-  for(const match of input.matchAll(/\*\*\* Begin Patch\r?\n([\s\S]*?)\r?\n\*\*\* End Patch/g)){
+  for(const source of patchInputs(input,direct))
+  for(const match of source.matchAll(/\*\*\* Begin Patch\r?\n([\s\S]*?)\r?\n\*\*\* End Patch/g)){
     let file, block
     for(const line of match[1].split(/\r?\n/)){
       const header=line.match(/^\*\*\* (Update|Add|Delete) File: (.+)$/)
@@ -9,7 +19,10 @@ function parse(input,direct=false) {
         file={type:header[1],name:header[2].trim(),blocks:[]}
         patches.push(file)
         block=null
-      }else if(file && line.startsWith('*** Move to: ')) file.name=line.slice(13)
+      }else if(file && line.startsWith('*** Move to: ')){
+        file.previousName=file.name
+        file.name=line.slice(13).trim()
+      }
       else if(line.startsWith('@@')) block=null
       else if(file && /^[ +\-]/.test(line)){
         if(!block){

@@ -1,6 +1,7 @@
 const v=require('vscode')
 const path=require('node:path')
 const {blocks}=require('./notes')
+const {technicalFor}=require('./technical')
 
 function makeGuide(ctx,controls,output){
   const focus=v.window.createTextEditorDecorationType({isWholeLine:true,borderWidth:'0 0 0 3px',borderStyle:'solid',borderColor:'#53bffc'})
@@ -18,7 +19,7 @@ function makeGuide(ctx,controls,output){
   })
   const changed=new v.EventEmitter()
   let row=-1, revision=0
-  const allowed=['prev','next','done','live','detail','block','earlier','later','explain'].map(k=>'followCodex.'+k)
+  const allowed=['prev','next','done','live','detail','block','earlier','later','explain','history'].map(k=>'followCodex.'+k)
   const selectors=[{scheme:'file'},{scheme:'codex-replay'}]
   const link=(text,id)=>'['+text+'](command:followCodex.'+id+')'
   const lenses=v.languages.registerCodeLensProvider(selectors,{
@@ -53,26 +54,59 @@ function makeGuide(ctx,controls,output){
     v.commands.executeCommand('setContext','followCodex.reviewing',browsing)
     changed.fire()
   }
+  function presentation(item){
+    const config=settings()
+    const autoLines=config.get('liveLineNotes',true)
+    const part=item.rows[row]
+    const tracked=printing&&!browsing?item.rows[liveRow]:null
+    const line=part||(autoLines?tracked:null)
+    const codeRow=part||tracked||(!printing||browsing?item.rows[0]:null)
+    const showCode = config.get('showCodeLine',true)
+    const rawCode = showCode ? codeRow?.code ?? '' : ''
+    const code = rawCode.length > 1200 ? rawCode.slice(0,1200) + '…' : rawCode
+    const tech = config.get('technicalExplanations',false) ? technicalFor(item,codeRow) : null
+    const label=line||((code||tech)&&codeRow)
+    const ordinal=part?row:tracked?liveRow:0
+    const lineMeta = label
+      ? 'Строка ' + (label.line + 1) + ' · ' + (ordinal + 1) + ' из ' + item.rows.length
+      : ''
+    const docs = tech?.docs ?? (line?.url ? [line.url] : [])
+    return {part,line,code,tech,autoLines,lineMeta,docs}
+  }
+
+  function docTitle(url){
+    const parsed=new URL(url)
+    const label=parsed.pathname.split('/').filter(Boolean).at(-1)
+    return (label||parsed.hostname).replace(/[_-]/g,' ').slice(0,80)
+  }
+
   function message(){
-    const item=entries[index],part=item.rows[row]
+    const item=entries[index],{part,line,code,tech,lineMeta,docs}=presentation(item)
     const md=new v.MarkdownString()
     md.isTrusted={enabledCommands:allowed}
     md.appendMarkdown('**')
     md.appendText(item.title)
     md.appendMarkdown('**　')
-    md.appendText(part?'Строка '+(part.line+1)+' · '+(row+1)+' / '+item.rows.length:
-      path.basename(item.uri.fsPath)+' · '+(index+1)+' / '+entries.length)
+    md.appendText(lineMeta||path.basename(item.uri.fsPath)+' · '+(index+1)+' / '+entries.length)
     md.appendMarkdown('\n\n')
-    md.appendText(part?.what||item.what)
+    md.appendText(line?.what||item.what)
     md.appendMarkdown('\n\n**Зачем**　')
-    md.appendText(part?.why||item.why)
-    const buttons=[]
+    md.appendText(line?.why||item.why)
+    if(code){
+      const fence='`'.repeat(Math.max(3,...Array.from(code.matchAll(/`+/g),m=>m[0].length+1)))
+      md.appendMarkdown('\n\n'+fence+'\n'+code+'\n'+fence)
+    }
+    if(line?.hint){
+      md.appendMarkdown('\n\n**Проверка**　')
+      md.appendText(line.hint)
+    }
+    if(tech){
+      md.appendMarkdown('\n\n**Технический разбор**\n\n')
+      md.appendText(tech.details.join('\n\n'))
+    }
+    for(const url of docs)md.appendMarkdown('\n\n[Документация · '+docTitle(url)+']('+url+')')
+    const buttons=[link('История','history')]
     if(part){
-      if(part.hint){
-        md.appendMarkdown('\n\n**Проверка**　')
-        md.appendText(part.hint)
-      }
-      if(part.url)md.appendMarkdown('\n\n[Документация · '+new URL(part.url).hostname+']('+part.url+')')
       if(row>0)buttons.push(link('← Строка','earlier'))
       if(row+1<item.rows.length)buttons.push(link('Строка →','later'))
       buttons.push(link('К блоку','block'))
@@ -100,12 +134,20 @@ function makeGuide(ctx,controls,output){
     anchor=undefined
     if(here) return v.commands.executeCommand('editor.action.hideHover')
   }
-  let child,failed=false,dismissed=false,liveRow=-1,currentUrl=''
+  let child,failed=false,dismissed=false,liveRow=-1,currentDocs=[]
   const settings=()=>v.workspace.getConfiguration('followCodex')
+  async function openDocs(urls){
+    if(!urls.length)return
+    const selected=urls.length===1?{url:urls[0]}:await v.window.showQuickPick(
+      urls.map(url=>({label:docTitle(url),description:new URL(url).hostname,url})),{title:'Документация к правке'})
+    if(selected)await v.env.openExternal(v.Uri.parse(selected.url))
+  }
   async function changeSetting(key){
     const c=settings()
     if(key==='settings')return v.commands.executeCommand('workbench.action.openSettings','@ext:local-dmitr.follow-codex')
     if(key==='lines')return c.update('liveLineNotes',!c.get('liveLineNotes',true),true)
+    if(key==='code')return c.update('showCodeLine',!c.get('showCodeLine',true),true)
+    if(key==='technical')return c.update('technicalExplanations',!c.get('technicalExplanations',false),true)
     const speed=c.get('charactersPerSecond',45)+(key==='faster'?5:-5)
     await c.update('charactersPerSecond',Math.min(120,Math.max(5,speed)),true)
   }
@@ -122,13 +164,28 @@ function makeGuide(ctx,controls,output){
     },500)
     panel.once('exit',()=>clearTimeout(timeout))
   }
-  function floating(editor,explicit){
-    if(failed || process.platform!=='darwin' || !v.workspace.isTrusted || v.env.remoteName || !v.workspace.getConfiguration('followCodex').get('floatingDialog',true)){stopDialog();return false}
-    const item=entries[index],part=item.rows[row]
+  function floating(explicit){
+    const item = entries[index]
+    const folder = v.workspace.getWorkspaceFolder(item.uri)
+    const localProject = folder?.uri.scheme === 'file' && !v.env.remoteName
+    const supported = process.platform === 'darwin' && localProject && v.workspace.isTrusted
+    if(failed || !supported || !settings().get('floatingDialog',true)){
+      stopDialog()
+      return false
+    }
     if(explicit)dismissed=false;else if(dismissed)return true
     if(!child){
       const p=child=require('node:child_process').spawn('/usr/bin/osascript',['-l','JavaScript',path.join(__dirname,'Panel.js')],{stdio:['pipe','pipe','ignore']})
-      const fallback=()=>{if(child===p){failed=true;stopDialog();output.warn('Dialog unavailable');show(v.window.activeTextEditor)}}
+      const fallback = ()=>{
+        if(child !== p){
+          return
+        }
+        failed = true
+        stopDialog()
+        output.warn('Dialog unavailable')
+        const editor = printing && !browsing ? liveEditor : v.window.activeTextEditor
+        show(editor)
+      }
       const deadline=setTimeout(()=>{if(child===p){fallback();p.kill()}},10000)
       p.once('exit',()=>clearTimeout(deadline))
       p.on('error',fallback);p.on('close',fallback);p.stdin.on('error',fallback)
@@ -137,23 +194,29 @@ function makeGuide(ctx,controls,output){
         if(key==='done'){actions.done();return}
         if(key==='dismiss'){dismissed=true;p.stdin.write('{"hide":true}\n');return}
         if(key==='shown'){clearTimeout(deadline);output.info('Floating dialog visible');return}
-        if(['slower','faster','lines','settings'].includes(key)){changeSetting(key).catch(controls.report);return}
-        if(key==='doc'){const url=currentUrl;if(url)v.env.openExternal(v.Uri.parse(url));return}
+        if(['slower','faster','lines','code','technical','settings'].includes(key)){changeSetting(key).catch(controls.report);return}
+        if(key==='doc'){openDocs(currentDocs).catch(controls.report);return}
+        if(key==='history'){
+          dismissed = true
+          p.stdin.write('{"hide":true}\n')
+          v.commands.executeCommand('followCodex.history').catch(controls.report)
+          return
+        }
         if(!['prev','next','block','detail','live','backBlock','forwardBlock','backLine','forwardLine'].includes(key))return
         const action=row>=0 && key==='prev'?'earlier':row>=0 && key==='next'?'later':key
         v.commands.executeCommand('followCodex.'+action).catch(controls.report)
       })
     }
-    const autoLines=settings().get('liveLineNotes',true)
-    const current=part || (printing && !browsing && autoLines ? item.rows[liveRow]:null)
-    currentUrl=current?.url||''
-    const data={title:item.title,workspace:v.workspace.name||path.basename(v.workspace.getWorkspaceFolder(item.uri).uri.fsPath),
+    const {autoLines,part,line,code,tech,lineMeta,docs}=presentation(item)
+    currentDocs=docs
+    const data={title:item.title,workspace:v.workspace.name||folder.name,
       meta:path.basename(item.uri.fsPath)+'   ·   Блок '+(index+1)+' из '+entries.length,
       what:item.what,why:item.why,
-      autoLines,speed:settings().get('charactersPerSecond',45)+' зн/с',
-      lineMeta:current?'Строка '+(current.line+1)+'   ·   '+((part?row:liveRow)+1)+' из '+item.rows.length:'',
-      lineWhat:current?.what||'',lineWhy:current?.why||'',
-      hint:current?.hint||'',doc:currentUrl,
+      autoLines,showCode:settings().get('showCodeLine',true),showTechnical:!!tech,speed:settings().get('charactersPerSecond',45)+' зн/с',
+      lineMeta,lineCode:code,
+      lineWhat:line?.what||'',lineWhy:line?.why||'',
+      hint:line?.hint||'',doc:docs.length,
+      technical:tech?.details??[],docLabels:tech?docs.map(docTitle):[],
       rows:!!part,detail:!part && !!item.rows.length,live:browsing,done:!printing,
       prev:part?row>0:index>0,next:part?row+1<item.rows.length:index+1<entries.length,
       light:[1,4].includes(v.window.activeColorTheme.kind)}
@@ -163,8 +226,9 @@ function makeGuide(ctx,controls,output){
   function show(editor,explicit=false){
     clearTimeout(timer)
     const item=entries[index]
-    if(!item || !editor)return
-    if(floating(editor,explicit))return
+    if(!item)return
+    if(floating(explicit))return
+    if(!editor)return
     const token=++revision
     timer=setTimeout(async()=>{
       try{
@@ -173,6 +237,7 @@ function makeGuide(ctx,controls,output){
         await hide()
         if(!current())return
         const part=item.rows[row]
+        const view=presentation(item)
         const start=part?.line??item.line
         const end=part?.line??item.end
         const live=printing && !browsing
@@ -181,8 +246,8 @@ function makeGuide(ctx,controls,output){
         let pos=cursor
         if(visible){
           const above=v.workspace.getConfiguration('editor',editor.document.uri).get('hover.above',true)
-          const size=(part?.what||item.what).length+(part?.why||item.why).length+(part?.hint?.length||0)
-          const height=(part?12:9)+Math.ceil(size/50)+(part?.url?2:0)
+          const size=(view.line?.what||item.what).length+(view.line?.why||item.why).length+(view.line?.hint?.length||0)+view.code.length+(view.tech?.details.join('').length||0)
+          const height=(part?12:9)+Math.ceil(size/50)+view.docs.length*2
           const side=placement(start,end,visible.start.line,visible.end.line,height,above)
           if(live){
             // Keep the replay caret untouched. A lens occupies its own row if the hover cannot fit.
@@ -306,7 +371,7 @@ function makeGuide(ctx,controls,output){
       updateTitle()
       show(editor)
     },
-    start(s,uri,source,notes,editor,edits){
+    start(s,uri,source,notes,edits){
       if(session && session!==s)close()
       unfocus()
       session=s
@@ -314,12 +379,11 @@ function makeGuide(ctx,controls,output){
       const offsets=[0]
       for(let i=0;i<source.length;i++)if(source[i]==='\n')offsets.push(i+1)
       liveRow=-1
-      column=editor.viewColumn
       printing=true
       browsing=false
-      liveEditor=editor
+      liveEditor=undefined
       const pending=blocks(source,notes,edits).map(note=>({...note,uri,source}))
-      return at=>{
+      function advance(at){
         const prior=index
         while(pending.length && pending[0].at<=at){
           const item=pending.shift()
@@ -339,7 +403,25 @@ function makeGuide(ctx,controls,output){
         if(prior!==index || next!==liveRow){
           liveRow=next
           if(prior!==index)show(liveEditor)
-          else if(child && settings().get('liveLineNotes',true))floating(liveEditor,false)
+          else {
+            const config = settings()
+            const followsLine = config.get('liveLineNotes',true)
+              || config.get('showCodeLine',true)
+              || config.get('technicalExplanations',false)
+            if(followsLine){
+              show(liveEditor)
+            }
+          }
+        }
+      }
+
+      advance(edits[0].start)
+      return {
+        advance,
+        attach(editor){
+          column = editor.viewColumn
+          liveEditor = editor
+          if(!child)show(editor)
         }
       }
     }

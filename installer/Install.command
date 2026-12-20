@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 extension_id=local-dmitr.follow-codex
-version=7.3.4
+version=7.4.0
 
 find_vscode() {
   local dir cli
@@ -27,20 +27,26 @@ installed_current() {
 }
 
 add_notes() {
-  local rules="$1" notes="$2" file="$1/AGENTS.md" backup
+  local rules="$1" notes="$2" file="$1/AGENTS.md" backup technical_only=false
   /bin/mkdir -p "$rules" || return 1
   if /usr/bin/grep -q '[^[:space:]]' "$rules/AGENTS.override.md" 2>/dev/null; then
     file="$rules/AGENTS.override.md"
   fi
   if [[ -f "$file" ]] && /usr/bin/grep -Fq '@codex-note' "$file" && /usr/bin/grep -Fq '@codex-detail' "$file"; then
-    return 0
+    if /usr/bin/grep -Fq '@codex-technical' "$file"; then return 0; fi
+    technical_only=true
   fi
   if [[ -f "$file" ]]; then
     backup="$(/usr/bin/mktemp "$file.before-follow-codex.XXXXXX")" || return 1
     /bin/cat "$file" > "$backup" || return 1
     printf 'Копия прежних правил: %s\n' "$backup"
   fi
-  { if [[ -s "$file" ]]; then printf '\n\n'; fi; /bin/cat "$notes"; } >> "$file"
+  {
+    if [[ -s "$file" ]]; then printf '\n\n'; fi
+    if "$technical_only"; then
+      /usr/bin/sed -n '/^## Технический разбор Follow Codex$/,$p' "$notes"
+    else /bin/cat "$notes"; fi
+  } >> "$file"
 }
 
 install_bundle() {

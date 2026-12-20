@@ -18,7 +18,7 @@ function button(key,label,x,y,w,symbol){
   panel.contentView.addSubview(b)
 }
 function fitPanel(n){
-  const controls=expanded?100:58
+  const controls=expanded?142:58
   const textWidth=width-2*inset
   body.layoutManager.ensureLayoutForTextContainer(body.textContainer)
   const height=Math.ceil(body.layoutManager.usedRectForTextContainer(body.textContainer).size.height)+2
@@ -37,15 +37,23 @@ function render(){
   if(!n || n.hide){panel.orderOut(null);return}
   panel.appearance=$.NSAppearance.appearanceNamed(n.light?'NSAppearanceNameAqua':'NSAppearanceNameDarkAqua')
   const text=$.NSMutableAttributedString.alloc.init
-  function paragraph(value,size,bold,gap,color){
+  function paragraph(value,size,bold,gap,color,mono=false){
     if(!value)return
-    const font=bold?$.NSFont.boldSystemFontOfSize(size):$.NSFont.systemFontOfSize(size)
+    let font
+    if(mono){
+      font = $.NSFont.monospacedSystemFontOfSizeWeight(size,$.NSFontWeightRegular)
+    }else if(bold){
+      font = $.NSFont.boldSystemFontOfSize(size)
+    }else{
+      font = $.NSFont.systemFontOfSize(size)
+    }
     const s=$.NSMutableAttributedString.alloc.init
     if(Number(text.length))text.mutableString.appendString($('\n'))
     s.mutableString.appendString($(value))
     const range=$.NSMakeRange(0,s.length)
     const style=$.NSMutableParagraphStyle.alloc.init
     style.lineSpacing=2;style.paragraphSpacingBefore=gap
+    if(mono)style.lineBreakMode=$.NSLineBreakByCharWrapping
     s.addAttributeValueRange($.NSParagraphStyleAttributeName,style,range)
     s.addAttributeValueRange($.NSFontAttributeName,font,range)
     s.addAttributeValueRange($.NSForegroundColorAttributeName,color||$.NSColor.labelColor,range)
@@ -56,19 +64,35 @@ function render(){
   paragraph(n.title,20,true,5)
   paragraph(n.what,15,false,12);paragraph(n.why,14,false,6,secondary)
   paragraph(n.lineMeta,13,true,18,$.NSColor.linkColor)
+  paragraph(n.lineCode,13,false,6,$.NSColor.labelColor,true)
   paragraph(n.lineWhat,15,true,5);paragraph(n.lineWhy,14,false,5,secondary)
   paragraph(n.hint,13,false,8,secondary)
+  if(n.technical?.length){
+    paragraph('Технический разбор',13,true,14)
+    for(const detail of n.technical)paragraph(detail,13,false,5)
+    if(n.docLabels?.length)paragraph('Документация · '+n.docLabels.join(' · '),12,false,7,secondary)
+  }
   body.textStorage.setAttributedString(text);body.scrollRangeToVisible($.NSMakeRange(0,0))
   fitPanel(n)
   buttons.prev.enabled=!!n.prev;buttons.next.enabled=!!n.next
   buttons.detail.enabled=!!(n.rows||n.detail)
-  buttons.detail.title=n.rows?'К блоку':'Подробнее'
+  const detailTitle = $.NSMutableAttributedString.alloc.init
+  const detailLabel = n.rows ? 'К блоку' : 'Подробнее'
+  detailTitle.mutableString.appendString($(detailLabel))
+  const detailInk = buttons.detail.enabled ? $.NSColor.labelColor : secondary
+  detailTitle.addAttributeValueRange($.NSForegroundColorAttributeName,detailInk,$.NSMakeRange(0,detailTitle.length))
+  buttons.detail.attributedTitle = detailTitle
+  const detailFill = n.light ? [0.90,0.91,0.93,1] : [0.20,0.20,0.22,1]
+  buttons.detail.layer.backgroundColor = $.NSColor.colorWithSRGBRedGreenBlueAlpha(...detailFill).CGColor
   buttons.doc.hidden=!n.doc
+  buttons.doc.toolTip=n.docLabels?.length?n.docLabels.join('\n'):'Открыть документацию'
   buttons.done.title=n.live?'К печати':'Готово'
   buttons.done.hidden=!(n.live||n.done)
-  for(const key of ['slower','speed','faster','lines','settings'])buttons[key].hidden=!expanded
+  for(const key of ['slower','speed','faster','lines','settings','code','technical'])buttons[key].hidden=!expanded
   buttons.speed.stringValue=n.speed
   buttons.lines.title=n.autoLines?'✓ Строки':'Строки'
+  buttons.code.title=n.showCode?'✓ Код строки':'Код строки'
+  buttons.technical.title=n.showTechnical?'✓ Технический разбор':'Технический разбор'
   if(!panel.isVisible)panel.orderFrontRegardless
   if(!shown){shown=true;send('shown')}
 }
@@ -122,9 +146,13 @@ function run(){
   button('prev','Назад',8,12,36,'chevron.left')
   button('next','Вперёд',46,12,36,'chevron.right')
   button('detail','Подробнее',88,12,112)
-  button('doc','Документация',206,12,36,'book')
-  button('options','Настройки показа',256,12,40,'slider.horizontal.3')
-  button('done','Готово',304,12,98)
+  buttons.detail.bordered = false
+  buttons.detail.wantsLayer = true
+  buttons.detail.layer.cornerRadius = 9
+  button('doc','Документация',202,12,34,'book')
+  button('history','История изменений',236,12,34,'clock.arrow.circlepath')
+  button('options','Настройки показа',270,12,36,'slider.horizontal.3')
+  button('done','Готово',310,12,92)
   buttons.done.bordered=false;buttons.done.wantsLayer=true
   buttons.done.layer.cornerRadius=17
   buttons.done.layer.backgroundColor=$.NSColor.colorWithSRGBRedGreenBlueAlpha(0.06,0.36,0.78,1).CGColor
@@ -138,6 +166,8 @@ function run(){
   button('faster','Быстрее',144,54,36,'plus')
   button('lines','Строки',187,54,104)
   button('settings','В VS Code',300,54,102)
+  button('code','Код строки',12,96,184)
+  button('technical','Технический разбор',208,96,194)
   $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(target,'receive:',$.NSFileHandleDataAvailableNotification,input)
   input.waitForDataInBackgroundAndNotify
   app.run
