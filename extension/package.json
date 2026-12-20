@@ -1,0 +1,129 @@
+{
+  "name": "follow-codex",
+  "publisher": "local-dmitr",
+  "displayName": "Следить за Codex",
+  "description": "Показывает локальные правки Codex в редакторе на Mac",
+  "version": "7.3.4",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "followCodex.toggle",
+        "title": "Codex: Пауза / продолжить печать"
+      },
+      {
+        "command": "followCodex.clear",
+        "title": "Codex: Убрать подсветку"
+      },
+      {
+        "title": "Codex: Показать пояснение над кодом",
+        "command": "followCodex.explain"
+      },
+      {
+        "command": "followCodex.settings",
+        "title": "Codex: Настройки показа"
+      },
+      {
+        "command": "followCodex.backLine",
+        "title": "Codex: Предыдущая строка"
+      },
+      {
+        "command": "followCodex.forwardLine",
+        "title": "Codex: Следующая строка"
+      },
+      {
+        "command": "followCodex.backBlock",
+        "title": "Codex: Предыдущий блок"
+      },
+      {
+        "command": "followCodex.forwardBlock",
+        "title": "Codex: Следующий блок"
+      },
+      {
+        "command": "followCodex.live",
+        "title": "Codex: К печати"
+      }
+    ],
+    "configuration": {
+      "title": "Следить за Codex",
+      "properties": {
+        "followCodex.charactersPerSecond": {
+          "type": "number",
+          "minimum": 5,
+          "maximum": 120,
+          "default": 45,
+          "description": "Скорость печати в символах в секунду. Зависит от производительности редактора."
+        },
+        "followCodex.highlightColor": {
+          "type": "string",
+          "format": "color",
+          "default": "#58ac9d0b",
+          "description": "Цвет фона добавленного кода до следующего запроса. Последние две цифры задают прозрачность."
+        },
+        "followCodex.clearOnClick": {
+          "type": "boolean",
+          "default": true,
+          "description": "Снимать подсветку после печати обычным щелчком по коду."
+        },
+        "followCodex.naturalRhythm": {
+          "type": "boolean",
+          "default": true,
+          "description": "Небольшие паузы на переносах и знаках препинания, ускоренные отступы."
+        },
+        "followCodex.floatingDialog": {
+          "type": "boolean",
+          "default": true,
+          "description": "Плавающее окно пояснений в доверенных локальных папках macOS."
+        },
+        "followCodex.stripeColor": {
+          "type": "string",
+          "format": "color",
+          "default": "#58ac9d99",
+          "description": "Цвет полосы слева от добавленных строк."
+        },
+        "followCodex.liveLineNotes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Во время печати показывать пояснение текущей строки под описанием блока."
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "command": "followCodex.backLine",
+        "key": "alt+pageup",
+        "when": "editorTextFocus && followCodex.hasNotes",
+        "mac": "ctrl+alt+up"
+      },
+      {
+        "command": "followCodex.forwardLine",
+        "key": "alt+pagedown",
+        "when": "editorTextFocus && followCodex.hasNotes",
+        "mac": "ctrl+alt+down"
+      },
+      {
+        "command": "followCodex.backBlock",
+        "key": "ctrl+alt+pageup",
+        "when": "editorTextFocus && followCodex.hasNotes",
+        "mac": "ctrl+alt+left"
+      },
+      {
+        "command": "followCodex.forwardBlock",
+        "key": "ctrl+alt+pagedown",
+        "when": "editorTextFocus && followCodex.hasNotes",
+        "mac": "ctrl+alt+right"
+      },
+      {
+        "command": "followCodex.live",
+        "key": "f8",
+        "when": "editorTextFocus && followCodex.reviewing"
+      }
+    ]
+  }
+}
