@@ -3,7 +3,7 @@
   "publisher": "local-dmitr",
   "displayName": "Следить за Codex",
   "description": "Показывает локальные правки Codex в редакторе на Mac",
-  "version": "7.4.2",
+  "version": "7.4.3",
   "license": "MIT",
   "engines": {
     "vscode": "^1.100.0"
@@ -25,6 +25,11 @@
       {
         "title": "Codex: Показать пояснение над кодом",
         "command": "followCodex.explain"
+      },
+      {
+        "command": "followCodex.detail",
+        "title": "Codex: Показать или свернуть подробности",
+        "enablement": "followCodex.hasNotes"
       },
       {
         "command": "followCodex.settings",
@@ -95,17 +100,17 @@
         "followCodex.liveLineNotes": {
           "type": "boolean",
           "default": true,
-          "description": "Во время печати показывать пояснение текущей строки под описанием блока."
+          "description": "При раскрытых подробностях обновлять пояснение текущей строки во время печати."
         },
         "followCodex.showCodeLine": {
           "type": "boolean",
           "default": true,
-          "description": "Показывать строку исходного кода прямо в подсказке Codex."
+          "description": "При раскрытых подробностях показывать исходную строку в подсказке Codex."
         },
         "followCodex.technicalExplanations": {
           "type": "boolean",
           "default": false,
-          "description": "Показывать технический разбор и открывать ссылки на документацию для текущей правки."
+          "description": "При раскрытых подробностях показывать технический разбор и ссылки для текущей правки."
         },
         "followCodex.localHistory": {
           "type": "boolean",

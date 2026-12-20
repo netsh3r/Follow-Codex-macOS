@@ -20,9 +20,9 @@ function placement(start,end,top,bottom,needed,above=true){
   return 'inline'
 }
 
-function titleOf(item){
+function titleOf(item, action = item.what){
   if(item.title) return item.title
-  const label=item.what.split(/[.!?]/)[0].trim()
+  const label = action.split(/[.!?]/)[0].trim()
   if(label.length<=54 && /[А-Яа-яЁё]/.test(label)) return label
   if(item.name.startsWith('@media')) return 'Адаптация под размер экрана'
   if(item.name.startsWith('<')) return 'Разметка страницы'

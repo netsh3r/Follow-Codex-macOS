@@ -19,10 +19,12 @@ trap '/bin/rm -rf "$build_dir"' EXIT
 vsix_dir="$build_dir/vsix"
 image_dir="$build_dir/image"
 manual_dir="$image_dir/Ручная установка"
-/bin/mkdir -p "$vsix_dir/extension/media" "$manual_dir"
+/bin/mkdir -p "$vsix_dir/extension/media" "$vsix_dir/extension/vendor" "$manual_dir"
 
 /usr/bin/install -m 644 "$root"/extension/*.js "$root/extension/package.json" "$vsix_dir/extension/"
 /usr/bin/install -m 644 "$root/extension/media/history.css" "$root/extension/media/history.js" "$vsix_dir/extension/media/"
+/usr/bin/install -m 644 "$root/extension/vendor/marked.cjs" "$vsix_dir/extension/vendor/"
+/usr/bin/install -m 644 "$root/extension/vendor/LICENSE.marked" "$vsix_dir/extension/vendor/LICENSE.marked.txt"
 /usr/bin/install -m 644 "$root/LICENSE" "$vsix_dir/extension/LICENSE.txt"
 /usr/bin/install -m 644 "$root/packaging/[Content_Types].xml" "$vsix_dir/[Content_Types].xml"
 /usr/bin/sed "s/@VERSION@/$version/g" "$root/packaging/extension.vsixmanifest.in" > "$vsix_dir/extension.vsixmanifest"

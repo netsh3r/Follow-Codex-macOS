@@ -59,7 +59,7 @@ function renderSessions(){
   const query=search.value.trim().toLocaleLowerCase('ru')
   const groups=new Map()
   for(const entry of entries){
-    const terms = [entry.file,entry.previous,entry.title,entry.what,entry.why].join(' ')
+    const terms = [entry.file, entry.previous, entry.title, entry.what, entry.goal, entry.why].join(' ')
     if(query && !terms.toLocaleLowerCase('ru').includes(query)){
       continue
     }
@@ -101,7 +101,11 @@ function showEntry(entry){
   if(entry.previous)body.append(element('p','Прежний путь: '+entry.previous,'muted'))
   if(entry.title)body.append(element('h3',entry.title))
   if(entry.what&&entry.what!==entry.title)body.append(element('p',entry.what))
-  if(entry.why)body.append(element('p',entry.why,'muted'))
+  if(entry.goal){
+    const goal = element('p', undefined, 'muted')
+    goal.append(element('strong', 'Цель '), entry.goal)
+    body.append(goal)
+  }else if(entry.why)body.append(element('p',entry.why,'muted'))
   for(const lines of entry.hunks){
     const pre = element('pre',undefined,'diff')
     const code = element('code')

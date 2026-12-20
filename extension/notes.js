@@ -22,6 +22,18 @@ function parseNotes(input){
       row.every(s=>typeof s==='string' && s.length<1500))) continue
     Object.assign(note,{title,details})
   }
+  for(const match of input.matchAll(/^\/\/ @codex-goal (\[.+\])\s*$/gm)){
+    let fields
+    try{fields=JSON.parse(match[1])}catch{continue}
+    if(!Array.isArray(fields) || fields.length !== 3 || !fields.every(value => typeof value === 'string')){
+      continue
+    }
+    const [file, name, text] = fields
+    const goal = text.trim()
+    if(!goal || goal.length > 1000) continue
+    const note = result.find(note => note.file === file && note.name === name)
+    if(note) note.goal = goal
+  }
   for(const match of input.matchAll(/^\/\/ @codex-technical (\[.+\])\s*$/gm)){
     let fields
     try{fields=JSON.parse(match[1])}catch{continue}
@@ -92,7 +104,14 @@ function blocks(source,notes=[],edits){
     if(!matches.length && nearest)matches.push({...nearest.note,at:from})
     if(!matches.length){
       const title=edit.insert.trim().split('\n')[0]||edit.removed.trim().split('\n')[0]
-      matches.push({at:from,name:title.slice(0,60)||'Пустая строка',what:edit.insert?'Изменён фрагмент кода.':'Удалён фрагмент кода.',why:'К этому блоку автор не приложил пояснение.'})
+      // This is a status message, so it should never appear as the author's goal.
+      matches.push({
+        at: from,
+        name: title.slice(0,60) || 'Пустая строка',
+        what: edit.insert ? 'Изменён фрагмент кода.' : 'Удалён фрагмент кода.',
+        why: 'К этому блоку автор не приложил пояснение.',
+        goal: '',
+      })
     }
     matches.sort((a,b)=>a.at-b.at)
     for(const [i,n] of matches.entries()){
@@ -101,7 +120,11 @@ function blocks(source,notes=[],edits){
       const first=source.slice(0,i===0?from:n.at).split('\n').length-1
       const spans=edit.insert.trim()?[[first,end]]:[]
       const previous=result.at(-1)
-      if(previous && previous.name===n.name && previous.what===n.what && previous.why===n.why){
+      const sameExplanation = previous?.name === n.name
+        && previous.what === n.what
+        && previous.why === n.why
+        && previous.goal === n.goal
+      if(sameExplanation){
         previous.end=Math.max(previous.end,end)
         previous.spans.push(...spans)
       }else{

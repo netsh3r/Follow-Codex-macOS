@@ -69,6 +69,7 @@ function makeEntry(change,root,folder){
     title:(note?.title||note?.what||'').trim().slice(0,160),
     what:(note?.what||'').trim().slice(0,600),
     why:(note?.why||'').trim().slice(0,600),
+    goal: (note?.goal || '').trim().slice(0,600),
     added,removed,truncated,hunks
   }
 }

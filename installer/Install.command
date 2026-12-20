@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 extension_id=local-dmitr.follow-codex
-version=7.4.2
+version=7.4.3
 
 find_vscode() {
   local dir cli
@@ -26,15 +26,35 @@ installed_current() {
       END { exit !found }'
 }
 
+read_rule_section() {
+  /usr/bin/awk -v heading="$2" '
+    found && /^## / { exit }
+    $0 == heading { found = 1 }
+    found
+  ' "$1"
+}
+
 add_notes() {
-  local rules="$1" notes="$2" file="$1/AGENTS.md" backup technical_only=false
+  local rules="$1" notes="$2" file="$1/AGENTS.md" backup extra part
   /bin/mkdir -p "$rules" || return 1
   if /usr/bin/grep -q '[^[:space:]]' "$rules/AGENTS.override.md" 2>/dev/null; then
     file="$rules/AGENTS.override.md"
   fi
   if [[ -f "$file" ]] && /usr/bin/grep -Fq '@codex-note' "$file" && /usr/bin/grep -Fq '@codex-detail' "$file"; then
-    if /usr/bin/grep -Fq '@codex-technical' "$file"; then return 0; fi
-    technical_only=true
+    extra=''
+    if ! /usr/bin/grep -Fq '@codex-technical' "$file"; then
+      extra="$(read_rule_section "$notes" '## Технический разбор Follow Codex')" || return 1
+      [[ -n "$extra" ]] || return 1
+    fi
+    if ! /usr/bin/grep -Fq '@codex-goal' "$file"; then
+      part="$(read_rule_section "$notes" '## Цель и Markdown в пояснениях Follow Codex')" || return 1
+      [[ -n "$part" ]] || return 1
+      if [[ -n "$extra" ]]; then extra+=$'\n\n'; fi
+      extra+="$part"
+    fi
+    [[ -n "$extra" ]] || return 0
+  else
+    extra="$(/bin/cat "$notes")" || return 1
   fi
   if [[ -f "$file" ]]; then
     backup="$(/usr/bin/mktemp "$file.before-follow-codex.XXXXXX")" || return 1
@@ -43,9 +63,7 @@ add_notes() {
   fi
   {
     if [[ -s "$file" ]]; then printf '\n\n'; fi
-    if "$technical_only"; then
-      /usr/bin/sed -n '/^## Технический разбор Follow Codex$/,$p' "$notes"
-    else /bin/cat "$notes"; fi
+    printf '%s\n' "$extra"
   } >> "$file"
 }
 

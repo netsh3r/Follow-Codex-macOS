@@ -4,10 +4,17 @@ const {randomBytes}=require('node:crypto')
 const {createHistory,makeEntry}=require('./history')
 const {importPatches}=require('./session-patches')
 const {historyHtml}=require('./history-html')
+const {formatExplanation} = require('./rich-text')
 
 function belongsTo(parent,child){
   const relative=path.relative(parent,child)
   return relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative)
+}
+
+function displayText(value){
+  if(typeof value !== 'string') return ''
+  const {rows} = formatExplanation(value)
+  return rows.map(row => row.runs.map(run => run.text).join('')).join(' ')
 }
 
 function registerHistory(ctx,codexHome,report){
@@ -66,6 +73,18 @@ function registerHistory(ctx,codexHome,report){
     }
   }
 
+  async function showEntry(view, id){
+    const entry = await storage.get(id)
+    if(entry){
+      // The history keeps searchable source text and displays it as plain text.
+      entry.title = displayText(entry.title)
+      entry.what = displayText(entry.what)
+      entry.why = displayText(entry.why)
+      entry.goal = displayText(entry.goal)
+    }
+    await view.webview.postMessage({type: 'entry', id, entry})
+  }
+
   async function showHistory(){
     if(!available())return v.window.showInformationMessage('Откройте доверенную локальную папку, чтобы посмотреть историю Codex.')
     if(panel){
@@ -83,7 +102,7 @@ function registerHistory(ctx,codexHome,report){
       if(panel!==view||!available()||!message)return
       try{
         if(message.type==='ready')await refresh()
-        if(message.type==='select')await view.webview.postMessage({type:'entry',id:message.id,entry:await storage.get(message.id)})
+        if(message.type === 'select') await showEntry(view, message.id)
         if(message.type==='import')await importSessions()
         if(message.type==='clear'&&!importing){
           const confirm=await v.window.showWarningMessage('Удалить сохранённую историю правок этого проекта?',{modal:true},'Очистить')

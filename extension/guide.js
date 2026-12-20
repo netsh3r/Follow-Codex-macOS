@@ -2,6 +2,7 @@ const v=require('vscode')
 const path=require('node:path')
 const {blocks}=require('./notes')
 const {technicalFor}=require('./technical')
+const {formatExplanation}=require('./rich-text')
 
 function makeGuide(ctx,controls,output){
   const focus=v.window.createTextEditorDecorationType({isWholeLine:true,borderWidth:'0 0 0 3px',borderStyle:'solid',borderColor:'#53bffc'})
@@ -12,6 +13,7 @@ function makeGuide(ctx,controls,output){
   status.tooltip='Снова показать пояснение над кодом'
   const entries=[]
   let index=-1,session,column,browsing=false,printing=false,anchor,timer,liveEditor
+  let detailsExpanded = false
   let currentPlayback
   let playbackSequence = 0
   let latestPlaybackId = 0
@@ -22,7 +24,7 @@ function makeGuide(ctx,controls,output){
   })
   const changed=new v.EventEmitter()
   let row=-1, revision=0
-  const allowed=['prev','next','done','live','detail','block','earlier','later','explain','history'].map(k=>'followCodex.'+k)
+  const allowed=['prev','next','done','live','detail','block','earlier','later','explain','history','backLine','forwardLine'].map(k=>'followCodex.'+k)
   const selectors=[{scheme:'file'},{scheme:'codex-replay'}]
   const link=(text,id)=>'['+text+'](command:followCodex.'+id+')'
   const lenses=v.languages.registerCodeLensProvider(selectors,{
@@ -57,25 +59,58 @@ function makeGuide(ctx,controls,output){
     v.commands.executeCommand('setContext','followCodex.reviewing',browsing)
     changed.fire()
   }
+  function formatted(item, text){
+    if(!item.markup.has(text)){
+      item.markup.set(text, formatExplanation(text))
+    }
+    return item.markup.get(text)
+  }
+
+  function currentLine(item){
+    if(row >= 0 && item.rows[row]) return row
+    if(printing && !browsing && liveRow >= 0) return liveRow
+    return 0
+  }
+
   function presentation(item){
     const config=settings()
     const autoLines=config.get('liveLineNotes',true)
-    const part=item.rows[row]
-    const tracked=printing&&!browsing?item.rows[liveRow]:null
-    const line=part||(autoLines?tracked:null)
-    const codeRow=part||tracked||(!printing||browsing?item.rows[0]:null)
-    const showCode = config.get('showCodeLine',true)
+    const showCode = config.get('showCodeLine', true)
+    const lineIndex = currentLine(item)
+    const codeRow = detailsExpanded ? item.rows[lineIndex] : undefined
+    const line = row >= 0 || autoLines || !printing ? codeRow : undefined
     const rawCode = showCode ? codeRow?.code ?? '' : ''
     const code = rawCode.length > 1200 ? rawCode.slice(0,1200) + '…' : rawCode
     const showTechnical = config.get('technicalExplanations', false)
-    const tech = showTechnical ? technicalFor(item, codeRow) : null
-    const label=line||((code||tech)&&codeRow)
-    const ordinal=part?row:tracked?liveRow:0
-    const lineMeta = label
-      ? 'Строка ' + (label.line + 1) + ' · ' + (ordinal + 1) + ' из ' + item.rows.length
+    const tech = detailsExpanded && showTechnical ? technicalFor(item, codeRow) : null
+    const lineMeta = codeRow && (line || code || tech)
+      ? 'Строка ' + (codeRow.line + 1) + ' · ' + (lineIndex + 1) + ' из ' + item.rows.length
       : ''
-    const docs = tech?.docs ?? (line?.url ? [line.url] : [])
-    return {part, line, code, tech, showTechnical, autoLines, lineMeta, docs}
+    const goal = item.goal ?? item.why
+    const reason = detailsExpanded && item.why !== goal ? item.why : ''
+    const text = {
+      what: formatted(item, item.what),
+      goal: formatted(item, goal),
+      reason: formatted(item, reason),
+      lineWhat: formatted(item, line?.what),
+      lineWhy: formatted(item, line?.why === goal ? '' : line?.why),
+      hint: formatted(item, line?.hint),
+      technical: (tech?.details ?? []).map(detail => formatted(item, detail)),
+    }
+    const sections = Object.values(text).flat()
+    const docs = [...new Set([...(tech?.docs ?? []), line?.url, ...sections.flatMap(section => section.docs)].filter(Boolean))]
+    const hasReason = item.goal && item.goal !== item.why
+    const hasTechnical = showTechnical && item.technical
+    const hasDetails = detailsExpanded || Boolean(item.rows.length || hasTechnical || hasReason)
+    const lineNavigation = detailsExpanded && item.rows.length > 0
+    const contentRows = sections.flatMap(section => section.rows)
+    const characters = contentRows.flatMap(row => row.runs).reduce((total, run) => total + run.text.length, code.length)
+    const size = characters + contentRows.length * 20
+    return {
+      code, showCode, showTechnical, autoLines, lineMeta, docs, text, size, hasDetails, lineNavigation,
+      prev: lineNavigation ? lineIndex > 0 : index > 0,
+      next: lineNavigation ? lineIndex + 1 < item.rows.length : index + 1 < entries.length,
+    }
   }
 
   function docTitle(url){
@@ -84,45 +119,55 @@ function makeGuide(ctx,controls,output){
     return (label||parsed.hostname).replace(/[_-]/g,' ').slice(0,80)
   }
 
+  function appendFormatted(md, field, title){
+    if(!field.html) return
+    if(title) md.appendMarkdown('\n\n**' + title + '**')
+    md.appendMarkdown('\n\n' + field.html + '\n\n')
+  }
+
   function message(){
-    const item=entries[index],{part,line,code,tech,lineMeta,docs}=presentation(item)
+    const item = entries[index]
+    const view = presentation(item)
     const md=new v.MarkdownString()
-    md.isTrusted={enabledCommands:allowed}
+    md.supportHtml = true
     md.appendMarkdown('**')
     md.appendText(item.title)
     md.appendMarkdown('**　')
-    md.appendText(lineMeta||path.basename(item.uri.fsPath)+' · '+(index+1)+' / '+entries.length)
-    md.appendMarkdown('\n\n')
-    md.appendText(line?.what||item.what)
-    md.appendMarkdown('\n\n**Зачем**　')
-    md.appendText(line?.why||item.why)
-    if(code){
-      const fence='`'.repeat(Math.max(3,...Array.from(code.matchAll(/`+/g),m=>m[0].length+1)))
-      md.appendMarkdown('\n\n'+fence+'\n'+code+'\n'+fence)
+    md.appendText(path.basename(item.uri.fsPath) + ' · ' + (index + 1) + ' / ' + entries.length)
+    appendFormatted(md, view.text.what)
+    appendFormatted(md, view.text.goal, 'Цель')
+    appendFormatted(md, view.text.reason)
+    if(view.lineMeta){
+      md.appendMarkdown('\n\n**' + view.lineMeta + '**')
     }
-    if(line?.hint){
-      md.appendMarkdown('\n\n**Проверка**　')
-      md.appendText(line.hint)
+    if(view.code){
+      const fence = '`'.repeat(Math.max(3, ...Array.from(view.code.matchAll(/`+/g), match => match[0].length + 1)))
+      md.appendMarkdown('\n\n' + fence + '\n' + view.code + '\n' + fence)
     }
-    if(tech?.details.length){
-      md.appendMarkdown('\n\n**Технический разбор**\n\n')
-      md.appendText(tech.details.join('\n\n'))
+    appendFormatted(md, view.text.lineWhat)
+    appendFormatted(md, view.text.lineWhy)
+    appendFormatted(md, view.text.hint, 'Проверка')
+    for(const [index, detail] of view.text.technical.entries()){
+      appendFormatted(md, detail, index === 0 ? 'Технический разбор' : '')
     }
-    for(const url of docs)md.appendMarkdown('\n\n[Документация · '+docTitle(url)+']('+url+')')
+    if(detailsExpanded){
+      for(const url of view.docs) md.appendMarkdown('\n\n[Документация · ' + docTitle(url) + '](' + url + ')')
+    }
     const buttons=[link('История','history')]
-    if(part){
-      if(row>0)buttons.push(link('← Строка','earlier'))
-      if(row+1<item.rows.length)buttons.push(link('Строка →','later'))
-      buttons.push(link('К блоку','block'))
-    }else{
-      if(index>0)buttons.push(link('← Назад','prev'))
-      if(index+1<entries.length)buttons.push(link('Вперёд →','next'))
-      if(item.rows.length)buttons.push(link('Подробнее','detail'))
+    if(view.prev){
+      buttons.push(view.lineNavigation ? link('← Строка', 'backLine') : link('← Блок', 'prev'))
     }
+    if(view.next){
+      buttons.push(view.lineNavigation ? link('Строка →', 'forwardLine') : link('Блок →', 'next'))
+    }
+    if(view.hasDetails) buttons.push(link(detailsExpanded ? 'Свернуть' : 'Подробнее', 'detail'))
     if(browsing)buttons.push(link('К печати','live'))
     else if(!printing)buttons.push(link('Готово','done'))
-    if(buttons.length)md.appendMarkdown('\n\n---\n\n'+buttons.join('　 '))
-    return md
+    // Keep commands separate from the Markdown supplied by a session.
+    const actionsMarkdown = new v.MarkdownString()
+    actionsMarkdown.isTrusted = {enabledCommands: allowed}
+    actionsMarkdown.appendMarkdown(buttons.join('　 '))
+    return [md, actionsMarkdown]
   }
   const provider=v.languages.registerHoverProvider(selectors,{
     provideHover(doc,pos){
@@ -221,24 +266,31 @@ function makeGuide(ctx,controls,output){
           return
         }
         if(!['prev','next','block','detail','live','backBlock','forwardBlock','backLine','forwardLine'].includes(key))return
-        const action=row>=0 && key==='prev'?'earlier':row>=0 && key==='next'?'later':key
+        const lineCommand = {prev: 'backLine', next: 'forwardLine'}[key]
+        const lineNavigation = detailsExpanded && shownItem.rows.length > 0
+        const action = lineNavigation && lineCommand ? lineCommand : key
         v.commands.executeCommand('followCodex.'+action).catch(controls.report)
       })
     }
-    const {autoLines, part, line, code, tech, showTechnical, lineMeta, docs} = presentation(item)
-    currentDocs=docs
+    const view = presentation(item)
+    currentDocs = view.docs
     const data={title:item.title,workspace:v.workspace.name||folder.name,
       playbackId: item.playbackId,
       meta:path.basename(item.uri.fsPath)+'   ·   Блок '+(index+1)+' из '+entries.length,
-      what:item.what,why:item.why,
-      autoLines,showCode:settings().get('showCodeLine',true),showTechnical,
+      what: view.text.what.rows,
+      goal: view.text.goal.rows,
+      reason: view.text.reason.rows,
+      autoLines: view.autoLines, showCode: view.showCode, showTechnical: view.showTechnical,
       speed:settings().get('charactersPerSecond',45)+' зн/с',
-      lineMeta,lineCode:code,
-      lineWhat:line?.what||'',lineWhy:line?.why||'',
-      hint:line?.hint||'',doc:docs.length,
-      technical:tech?.details??[],docLabels:tech?docs.map(docTitle):[],
-      rows:!!part,detail:!part && !!item.rows.length,live:browsing,done:!printing,
-      prev:part?row>0:index>0,next:part?row+1<item.rows.length:index+1<entries.length,
+      lineMeta: view.lineMeta, lineCode: view.code,
+      lineWhat: view.text.lineWhat.rows,
+      lineWhy: view.text.lineWhy.rows,
+      hint: view.text.hint.rows,
+      doc: detailsExpanded ? view.docs.length : 0,
+      technical: view.text.technical.flatMap(detail => detail.rows),
+      docLabels: detailsExpanded ? view.docs.map(docTitle) : [],
+      rows: view.lineNavigation, detail: view.hasDetails, expandedDetails: detailsExpanded, live:browsing,done:!printing,
+      prev: view.prev, next: view.next,
       light:[1,4].includes(v.window.activeColorTheme.kind)}
     child.stdin.write(JSON.stringify(data).replace(/[^\x20-\x7e]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))+'\n')
     return true
@@ -266,8 +318,7 @@ function makeGuide(ctx,controls,output){
         let pos=cursor
         if(visible){
           const above=v.workspace.getConfiguration('editor',editor.document.uri).get('hover.above',true)
-          const size=(view.line?.what||item.what).length+(view.line?.why||item.why).length+(view.line?.hint?.length||0)+view.code.length+(view.tech?.details.join('').length||0)
-          const height=(part?12:9)+Math.ceil(size/50)+view.docs.length*2
+          const height = 6 + Math.ceil(view.size / 50) + (detailsExpanded ? view.docs.length * 2 : 0)
           const side=placement(start,end,visible.start.line,visible.end.line,height,above)
           if(live){
             // Keep the replay caret untouched. A lens occupies its own row if the hover cannot fit.
@@ -308,6 +359,7 @@ function makeGuide(ctx,controls,output){
     liveEditor=undefined
     currentPlayback = undefined
     printing = false
+    detailsExpanded = false
     liveRow = -1
     if(browsing){browsing=false;controls.resume()}
   }
@@ -325,6 +377,7 @@ function makeGuide(ctx,controls,output){
     }
     index=target
     row=step>=0 && step<item.rows.length?step:-1
+    if(row >= 0) detailsExpanded = true
     updateTitle()
     await hide()
     let doc=await v.workspace.openTextDocument(item.uri)
@@ -351,11 +404,21 @@ function makeGuide(ctx,controls,output){
     show(liveEditor)
   }
   function moveLine(delta){
-    const rows=entries[index]?.rows
+    const item = entries[index]
+    const rows = item?.rows
     if(!rows?.length)return
-    const base=row>=0?row:printing && !browsing && settings().get('liveLineNotes',true)?liveRow:-1
+    const formerBase = printing && !browsing && settings().get('liveLineNotes', true) ? liveRow : -1
+    const base = detailsExpanded ? currentLine(item) : formerBase
     const target=base<0?(delta>0?0:rows.length-1):Math.max(0,Math.min(rows.length-1,base+delta))
     return jump(0,target)
+  }
+  function toggleDetails(){
+    const item = entries[index]
+    if(!item || (!detailsExpanded && !presentation(item).hasDetails)) return
+    detailsExpanded = !detailsExpanded
+    if(!detailsExpanded) row = -1
+    const editor = printing && !browsing ? liveEditor : v.window.activeTextEditor
+    show(editor, true)
   }
   const actions={
     backBlock:()=>jump(-1),
@@ -364,7 +427,7 @@ function makeGuide(ctx,controls,output){
     forwardLine:()=>moveLine(1),
     settings:()=>changeSetting('settings'),
     readBlock:i=>Number.isInteger(i)?jump(i-index):undefined,
-    detail:()=>jump(0,0),
+    detail:toggleDetails,
     earlier:()=>row>0?jump(0,row-1):undefined,
     later:()=>row+1<(entries[index]?.rows.length||0)?jump(0,row+1):undefined,
     block:()=>jump(0),
@@ -399,8 +462,10 @@ function makeGuide(ctx,controls,output){
     }
 
     function saveExplanation(note){
-      const item = {...note, uri, source, playbackId: id}
-      item.title = titleOf(item)
+      const item = {...note, uri, source, playbackId: id, markup: new Map()}
+      const firstParagraph = formatted(item, item.what).rows[0]
+      const action = firstParagraph?.runs.map(run => run.text).join('') || item.what
+      item.title = titleOf(item, action)
       item.rows = rowsFor(item)
       entries.push(item)
     }
@@ -428,6 +493,7 @@ function makeGuide(ctx,controls,output){
       dismissed = false
       liveRow = -1
       printing = true
+      detailsExpanded = false
       browsing = false
       liveEditor = undefined
       advance(edits[0].start)
@@ -461,9 +527,9 @@ function makeGuide(ctx,controls,output){
       }
       liveRow = next
       const config = settings()
-      const followsLine = config.get('liveLineNotes', true)
+      const followsLine = detailsExpanded && (config.get('liveLineNotes', true)
         || config.get('showCodeLine', true)
-        || config.get('technicalExplanations', false)
+        || config.get('technicalExplanations', false))
       if(blockChanged || followsLine){
         show(liveEditor)
       }
