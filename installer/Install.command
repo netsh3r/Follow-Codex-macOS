@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 extension_id=local-dmitr.follow-codex
-version=7.4.0
+version=7.4.2
 
 find_vscode() {
   local dir cli

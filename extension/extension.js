@@ -215,23 +215,26 @@ function activate(ctx){
     }
   }
 
-  async function animate(uri,before,after,edits,session,turn,notes){
+  async function animate(uri, before, after, edits, session, turn, playback){
     const valid=()=>!disposed && turns.get(session)===turn
     async function ready(){
       while((paused || reviewing) && valid()) await sleep(60)
       return valid()
     }
     if(!await ready()){
+      if(!disposed){
+        playback.finish()
+      }
       return
     }
 
-    const playback = guide.start(session,uri,after,notes,edits)
+    playback.start()
     let replay
     try{
       replay = await openReplay(uri,before,after,valid,ready)
     }finally{
       if(!replay && !disposed){
-        guide.finish()
+        playback.finish()
       }
     }
     if(!replay){
@@ -250,7 +253,7 @@ function activate(ctx){
     playback.attach(editor)
     playing=path.basename(uri.fsPath)
     refresh()
-    output.info('Replay started, blocks='+edits.length)
+    output.info('Replay started: ' + playing + ', blocks=' + edits.length)
     let frames=0, selections=0, state=before
     async function frame(text){
       if(normal(doc.getText())===text) return
@@ -333,30 +336,37 @@ function activate(ctx){
       }
       if(!await ready()) return
       if(!active.cleared) history.set(uri.toString(),{session,text:after,ranges})
-      output.info('Replay finished, glyphs='+frames+', selections='+selections+', ranges='+ranges.length+', visible='+window.visibleTextEditors.includes(editor))
+      const frameSummary = 'glyphs=' + frames + ', selections=' + selections + ', ranges=' + ranges.length
+      const visible = window.visibleTextEditors.includes(editor)
+      output.info('Replay finished: ' + playing + ', ' + frameSummary + ', visible=' + visible)
       await sleep(320)
     }finally{
       let finalEditor
       active=undefined
       playing=''
       refresh()
-      if(!disposed && window.visibleTextEditors.includes(editor)){
-        editor.setDecorations(tint,[])
-        clearPen(editor)
-        editor.setDecorations(highlight,[])
-        if(!file.isDirty){
-          const real=await window.showTextDocument(file,{preview:true,preserveFocus:true,viewColumn:editor.viewColumn})
-          redraw(real)
-          if(valid()){
-            finalEditor=real
-            const last=edits.at(-1)
-            const pos=new v.Position(after.slice(0,last.start).split('\n').length-1,0)
-            real.selection=new v.Selection(pos,pos)
-            real.revealRange(new v.Range(pos,pos),v.TextEditorRevealType.InCenter)
+      try{
+        if(!disposed && window.visibleTextEditors.includes(editor)){
+          editor.setDecorations(tint,[])
+          clearPen(editor)
+          editor.setDecorations(highlight,[])
+          if(!file.isDirty){
+            const real = await window.showTextDocument(file, {preview: true, preserveFocus: true, viewColumn: editor.viewColumn})
+            redraw(real)
+            if(valid()){
+              finalEditor = real
+              const last = edits.at(-1)
+              const pos = new v.Position(after.slice(0, last.start).split('\n').length - 1, 0)
+              real.selection = new v.Selection(pos, pos)
+              real.revealRange(new v.Range(pos, pos), v.TextEditorRevealType.InCenter)
+            }
           }
         }
+      }finally{
+        if(!disposed){
+          playback.finish(finalEditor)
+        }
       }
-      if(!disposed)guide.finish(finalEditor)
     }
   }
   async function receive(file,patch,session,turn,change){
@@ -371,7 +381,7 @@ function activate(ctx){
       return
     }
     if(!turns.has(session)) turns.set(session,turn)
-    output.info('Patch detected')
+    output.info('Patch detected: ' + path.basename(file))
     const base=await fs.realpath(folder.uri.fsPath)
     const oldestWrite = Number.isFinite(change?.at) ? change.at - 2000 : Date.now() - 60000
     for(let attempt=0;attempt<60;attempt++){
@@ -391,8 +401,13 @@ function activate(ctx){
         if(!result) continue
         const edits=steps(result.before,text,patch)
         if(!edits.length) continue
-        if(change)archive.save([change]).catch(report)
-        queue=queue.then(()=>animate(uri,result.before,text,edits,session,turn,patch.notes)).catch(report)
+        if(disposed || turns.get(session) !== turn){
+          return
+        }
+        const showNow = !paused && !reviewing
+        const playback = guide.preparePlayback(session, uri, text, patch.notes, edits, showNow)
+        queue = queue.then(() => animate(uri, result.before, text, edits, session, turn, playback)).catch(report)
+        if(change) archive.save([change]).catch(report)
         return
       }catch(e){if(e.code!=='ENOENT') throw e}
     }

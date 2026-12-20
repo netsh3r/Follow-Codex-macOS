@@ -3,7 +3,7 @@
   "publisher": "local-dmitr",
   "displayName": "Следить за Codex",
   "description": "Показывает локальные правки Codex в редакторе на Mac",
-  "version": "7.4.0",
+  "version": "7.4.2",
   "license": "MIT",
   "engines": {
     "vscode": "^1.100.0"

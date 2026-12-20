@@ -2,7 +2,8 @@ ObjC.import('Cocoa')
 const app=$.NSApplication.sharedApplication
 const input=$.NSFileHandle.fileHandleWithStandardInput, output=$.NSFileHandle.fileHandleWithStandardOutput
 let panel, target, scroll, body, buttons={}, keys=[]
-let pending='', state=null, expanded=false, shown=false
+let pending='', state=null, expanded=false
+let shownPlayback
 const width=416, inset=20
 let readingHeight=0
 function send(key){output.writeData($(key+'\n').dataUsingEncoding($.NSUTF8StringEncoding))}
@@ -34,7 +35,11 @@ function fitPanel(n){
 }
 function render(){
   const n=state
-  if(!n || n.hide){panel.orderOut(null);return}
+  if(!n || n.hide){
+    panel.orderOut(null)
+    shownPlayback = undefined
+    return
+  }
   panel.appearance=$.NSAppearance.appearanceNamed(n.light?'NSAppearanceNameAqua':'NSAppearanceNameDarkAqua')
   const text=$.NSMutableAttributedString.alloc.init
   function paragraph(value,size,bold,gap,color,mono=false){
@@ -93,8 +98,13 @@ function render(){
   buttons.lines.title=n.autoLines?'✓ Строки':'Строки'
   buttons.code.title=n.showCode?'✓ Код строки':'Код строки'
   buttons.technical.title=n.showTechnical?'✓ Технический разбор':'Технический разбор'
-  if(!panel.isVisible)panel.orderFrontRegardless
-  if(!shown){shown=true;send('shown')}
+  if(!panel.isVisible){
+    panel.orderFrontRegardless
+  }
+  if(panel.isVisible && n.playbackId !== shownPlayback){
+    shownPlayback = n.playbackId
+    send('shown ' + shownPlayback)
+  }
 }
 ObjC.registerSubclass({
   name:'FollowTarget',superclass:'NSObject',methods:{
@@ -103,16 +113,12 @@ ObjC.registerSubclass({
       if(key==='options'){expanded=!expanded;render();return}
       if(key==='detail'&&state.rows)key='block'
       if(key==='done' && state.live)key='live'
-      if(key==='done'){
-        panel.orderOut(null)
-        send('done')
-        app.terminate(null)
-        return
-      }
-      send(key)
+      send(key + ' ' + state.playbackId)
     }},
     'windowShouldClose:':{types:['bool',['id']],implementation:function(win){
-      send('dismiss');win.orderOut(null);return false
+      win.orderOut(null)
+      if(state) send('dismiss ' + state.playbackId)
+      return false
     }},
     'receive:':{types:['void',['id']],implementation:function(notification){
       try{

@@ -12,6 +12,9 @@ function makeGuide(ctx,controls,output){
   status.tooltip='Снова показать пояснение над кодом'
   const entries=[]
   let index=-1,session,column,browsing=false,printing=false,anchor,timer,liveEditor
+  let currentPlayback
+  let playbackSequence = 0
+  let latestPlaybackId = 0
   const {rowsFor,placement,titleOf}=require('./reading')
   const lineFocus=v.window.createTextEditorDecorationType({
     isWholeLine:true,backgroundColor:'#eaba5530',
@@ -64,14 +67,15 @@ function makeGuide(ctx,controls,output){
     const showCode = config.get('showCodeLine',true)
     const rawCode = showCode ? codeRow?.code ?? '' : ''
     const code = rawCode.length > 1200 ? rawCode.slice(0,1200) + '…' : rawCode
-    const tech = config.get('technicalExplanations',false) ? technicalFor(item,codeRow) : null
+    const showTechnical = config.get('technicalExplanations', false)
+    const tech = showTechnical ? technicalFor(item, codeRow) : null
     const label=line||((code||tech)&&codeRow)
     const ordinal=part?row:tracked?liveRow:0
     const lineMeta = label
       ? 'Строка ' + (label.line + 1) + ' · ' + (ordinal + 1) + ' из ' + item.rows.length
       : ''
     const docs = tech?.docs ?? (line?.url ? [line.url] : [])
-    return {part,line,code,tech,autoLines,lineMeta,docs}
+    return {part, line, code, tech, showTechnical, autoLines, lineMeta, docs}
   }
 
   function docTitle(url){
@@ -100,7 +104,7 @@ function makeGuide(ctx,controls,output){
       md.appendMarkdown('\n\n**Проверка**　')
       md.appendText(line.hint)
     }
-    if(tech){
+    if(tech?.details.length){
       md.appendMarkdown('\n\n**Технический разбор**\n\n')
       md.appendText(tech.details.join('\n\n'))
     }
@@ -164,12 +168,19 @@ function makeGuide(ctx,controls,output){
     },500)
     panel.once('exit',()=>clearTimeout(timeout))
   }
+  function floatingFolder(uri){
+    const localMac = process.platform === 'darwin' && !v.env.remoteName
+    const enabled = settings().get('floatingDialog', true)
+    if(failed || !localMac || !v.workspace.isTrusted || !enabled){
+      return
+    }
+    const folder = v.workspace.getWorkspaceFolder(uri)
+    return folder?.uri.scheme === 'file' ? folder : undefined
+  }
   function floating(explicit){
     const item = entries[index]
-    const folder = v.workspace.getWorkspaceFolder(item.uri)
-    const localProject = folder?.uri.scheme === 'file' && !v.env.remoteName
-    const supported = process.platform === 'darwin' && localProject && v.workspace.isTrusted
-    if(failed || !supported || !settings().get('floatingDialog',true)){
+    const folder = floatingFolder(item.uri)
+    if(!folder){
       stopDialog()
       return false
     }
@@ -189,11 +200,18 @@ function makeGuide(ctx,controls,output){
       const deadline=setTimeout(()=>{if(child===p){fallback();p.kill()}},10000)
       p.once('exit',()=>clearTimeout(deadline))
       p.on('error',fallback);p.on('close',fallback);p.stdin.on('error',fallback)
-      require('node:readline').createInterface({input:p.stdout}).on('line',key=>{
-        if(child!==p || !entries[index])return
+      require('node:readline').createInterface({input:p.stdout}).on('line',event=>{
+        if(child !== p || !entries[index]) return
+        const [key, renderedId] = event.split(' ')
+        if(key === 'shown') clearTimeout(deadline)
+        const shownItem = entries[index]
+        if(Number(renderedId) !== shownItem.playbackId) return
+        if(key === 'shown'){
+          output.info('Floating dialog visible: ' + path.basename(shownItem.uri.fsPath))
+          return
+        }
         if(key==='done'){actions.done();return}
         if(key==='dismiss'){dismissed=true;p.stdin.write('{"hide":true}\n');return}
-        if(key==='shown'){clearTimeout(deadline);output.info('Floating dialog visible');return}
         if(['slower','faster','lines','code','technical','settings'].includes(key)){changeSetting(key).catch(controls.report);return}
         if(key==='doc'){openDocs(currentDocs).catch(controls.report);return}
         if(key==='history'){
@@ -207,12 +225,14 @@ function makeGuide(ctx,controls,output){
         v.commands.executeCommand('followCodex.'+action).catch(controls.report)
       })
     }
-    const {autoLines,part,line,code,tech,lineMeta,docs}=presentation(item)
+    const {autoLines, part, line, code, tech, showTechnical, lineMeta, docs} = presentation(item)
     currentDocs=docs
     const data={title:item.title,workspace:v.workspace.name||folder.name,
+      playbackId: item.playbackId,
       meta:path.basename(item.uri.fsPath)+'   ·   Блок '+(index+1)+' из '+entries.length,
       what:item.what,why:item.why,
-      autoLines,showCode:settings().get('showCodeLine',true),showTechnical:!!tech,speed:settings().get('charactersPerSecond',45)+' зн/с',
+      autoLines,showCode:settings().get('showCodeLine',true),showTechnical,
+      speed:settings().get('charactersPerSecond',45)+' зн/с',
       lineMeta,lineCode:code,
       lineWhat:line?.what||'',lineWhy:line?.why||'',
       hint:line?.hint||'',doc:docs.length,
@@ -228,7 +248,7 @@ function makeGuide(ctx,controls,output){
     const item=entries[index]
     if(!item)return
     if(floating(explicit))return
-    if(!editor)return
+    if(editor?.document.uri.fsPath !== item.uri.fsPath) return
     const token=++revision
     timer=setTimeout(async()=>{
       try{
@@ -272,8 +292,7 @@ function makeGuide(ctx,controls,output){
     },230)
   }
 
-  function close(){
-    stopDialog()
+  function resetGuide(){
     dismissed=false
     hide()
     unfocus()
@@ -287,7 +306,14 @@ function makeGuide(ctx,controls,output){
     session=undefined
     column=undefined
     liveEditor=undefined
+    currentPlayback = undefined
+    printing = false
+    liveRow = -1
     if(browsing){browsing=false;controls.resume()}
+  }
+  function close(){
+    stopDialog()
+    resetGuide()
   }
   async function jump(delta,step=-1){
     const target=index+delta
@@ -362,69 +388,116 @@ function makeGuide(ctx,controls,output){
       try{await action(...args)}catch(e){controls.report(e)}
     }))
   }
-  return {
-    unfocus,resume,
-    get column(){return column},
-    finish(editor){
-      printing=false
-      liveEditor=undefined
-      updateTitle()
-      show(editor)
-    },
-    start(s,uri,source,notes,edits){
-      if(session && session!==s)close()
-      unfocus()
-      session=s
-      dismissed=false
-      const offsets=[0]
-      for(let i=0;i<source.length;i++)if(source[i]==='\n')offsets.push(i+1)
-      liveRow=-1
-      printing=true
-      browsing=false
-      liveEditor=undefined
-      const pending=blocks(source,notes,edits).map(note=>({...note,uri,source}))
-      function advance(at){
-        const prior=index
-        while(pending.length && pending[0].at<=at){
-          const item=pending.shift()
-          item.title=titleOf(item)
-          item.rows=rowsFor(item)
-          entries.push(item)
-          row=-1
-          index=entries.length-1
-          updateTitle()
-          output.info('Explanation shown '+entries.length+' lines='+item.rows.length)
-          liveRow=-1
-        }
-        const item=entries[index]
-        if(!item || browsing || item.source!==source)return
-        let next=liveRow
-        while(next+1<item.rows.length && offsets[item.rows[next+1].line]<=at)next++
-        if(prior!==index || next!==liveRow){
-          liveRow=next
-          if(prior!==index)show(liveEditor)
-          else {
-            const config = settings()
-            const followsLine = config.get('liveLineNotes',true)
-              || config.get('showCodeLine',true)
-              || config.get('technicalExplanations',false)
-            if(followsLine){
-              show(liveEditor)
-            }
-          }
-        }
-      }
-
-      advance(edits[0].start)
-      return {
-        advance,
-        attach(editor){
-          column = editor.viewColumn
-          liveEditor = editor
-          if(!child)show(editor)
-        }
+  function preparePlayback(sessionId, uri, source, notes, edits, showNow){
+    const id = ++playbackSequence
+    const pending = blocks(source, notes, edits)
+    const offsets = [0]
+    for(let i = 0; i < source.length; i++){
+      if(source[i] === '\n'){
+        offsets.push(i + 1)
       }
     }
+
+    function saveExplanation(note){
+      const item = {...note, uri, source, playbackId: id}
+      item.title = titleOf(item)
+      item.rows = rowsFor(item)
+      entries.push(item)
+    }
+
+    function rememberRemaining(){
+      for(const note of pending){
+        saveExplanation(note)
+      }
+      pending.length = 0
+    }
+
+    function start(){
+      if(id <= latestPlaybackId){
+        return
+      }
+      if(session && session !== sessionId){
+        resetGuide()
+      }else{
+        currentPlayback?.rememberRemaining()
+      }
+      unfocus()
+      session = sessionId
+      latestPlaybackId = id
+      currentPlayback = playback
+      dismissed = false
+      liveRow = -1
+      printing = true
+      browsing = false
+      liveEditor = undefined
+      advance(edits[0].start)
+    }
+
+    function advance(at){
+      if(currentPlayback !== playback || browsing){
+        return
+      }
+      const prior = index
+      while(pending.length && pending[0].at <= at){
+        saveExplanation(pending.shift())
+        row = -1
+        index = entries.length - 1
+        updateTitle()
+        output.info('Explanation shown ' + entries.length + ' lines=' + entries[index].rows.length)
+        liveRow = -1
+      }
+      const item = entries[index]
+      if(item?.playbackId !== id){
+        return
+      }
+      let next = liveRow
+      while(next + 1 < item.rows.length && offsets[item.rows[next + 1].line] <= at){
+        next++
+      }
+      const blockChanged = prior !== index
+      const lineChanged = next !== liveRow
+      if(!blockChanged && !lineChanged){
+        return
+      }
+      liveRow = next
+      const config = settings()
+      const followsLine = config.get('liveLineNotes', true)
+        || config.get('showCodeLine', true)
+        || config.get('technicalExplanations', false)
+      if(blockChanged || followsLine){
+        show(liveEditor)
+      }
+    }
+
+    const playback = {
+      start,
+      advance,
+      rememberRemaining,
+      attach(editor){
+        if(currentPlayback !== playback) return
+        column = editor.viewColumn
+        liveEditor = editor
+        if(!child) show(editor)
+      },
+      finish(editor){
+        if(currentPlayback !== playback) return
+        printing = false
+        liveEditor = undefined
+        updateTitle()
+        show(editor)
+      }
+    }
+    if(showNow && floatingFolder(uri)){
+      start()
+    }
+    return playback
+  }
+
+  return {
+    unfocus,
+    resume,
+    preparePlayback,
+    get column(){return column}
   }
 }
 module.exports={makeGuide}
