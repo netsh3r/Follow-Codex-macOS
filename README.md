@@ -8,6 +8,8 @@
 
 [Скачать установщик для macOS](https://github.com/netsh3r/Follow-Codex-macOS/releases/latest)
 
+![Демо Follow Codex 7.4.2. При правке окно открывается автоматически и показывает строку кода и технический разбор.](docs/follow-codex-7.4.2-demo.gif)
+
 *English: Follow Codex replays local Codex edits in VS Code on macOS, with controls to pause and inspect changes line by line.*
 
 ## Установка
